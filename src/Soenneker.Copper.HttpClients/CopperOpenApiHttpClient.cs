@@ -16,9 +16,14 @@ public sealed class CopperOpenApiHttpClient : ICopperOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(CopperOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private const string _cacheKeyPrefix = nameof(CopperOpenApiHttpClient) + ":";
+    private readonly string _cacheKey = string.Create(_cacheKeyPrefix.Length + 32, Guid.NewGuid(), static (buffer, id) =>
+    {
+        _cacheKeyPrefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_cacheKeyPrefix.Length..], out _, "N");
+    });
 
-    private const string _prodBaseUrl = "https://api.copper.com/developer_api/v1/";
+    private static readonly Uri _prodBaseAddress = new("https://api.copper.com/developer_api/v1/");
 
     public CopperOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,18 +33,22 @@ public sealed class CopperOpenApiHttpClient : ICopperOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Copper:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Copper:ApiKey");
-            string authHeaderName = state.config["Copper:AuthHeaderName"] ?? "X-PW-AccessToken";
-            string authHeaderValueTemplate = state.config["Copper:AuthHeaderValueTemplate"] ?? "{token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
-            string email = state.config.GetStringStrict("Copper:Email");
-            string application = state.config["Copper:Application"] ?? "developer_api";
+            string? baseUrl = config["Copper:ClientBaseUrl"];
+            if (baseUrl is not null && (!baseUrl.EndsWith('/') || baseUrl.EndsWith("//", StringComparison.Ordinal)))
+                baseUrl = string.Concat(baseUrl.AsSpan().TrimEnd('/'), "/");
+
+            var apiKey = config.GetStringStrict("Copper:ApiKey");
+            string authHeaderName = config["Copper:AuthHeaderName"] ?? "X-PW-AccessToken";
+            string? template = config["Copper:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string email = config.GetStringStrict("Copper:Email");
+            string application = config["Copper:Application"] ?? "developer_api";
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl.TrimEnd('/') + '/'),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
